@@ -1,0 +1,19 @@
+pymupdf==1.24.9
+pytesseract==0.3.13
+Pillow==10.4.0
+pytest==8.3.2
+
+# Briques 2-4 : chunking, embeddings, base vectorielle, retrieval
+sentence-transformers==6.0.0
+chromadb==1.5.9
+
+# Brique 5 : appel du modèle vision-langage (Ollama)
+requests==2.33.1
+
+# Brique 6 : API REST
+fastapi==0.141.1
+uvicorn==0.52.4
+python-multipart==0.0.32
+
+# Brique 7 : interface
+streamlit==1.62.0

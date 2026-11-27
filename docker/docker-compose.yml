@@ -1,0 +1,52 @@
+# Trois services : Ollama (modèle vision-langage local), l'API FastAPI,
+# l'interface Streamlit.
+# Lancer avec : docker compose -f docker/docker-compose.yml up --build
+#
+# Au premier lancement, installer le modèle dans le conteneur Ollama :
+#   docker compose -f docker/docker-compose.yml exec ollama ollama pull llava-phi3
+
+services:
+  ollama:
+    image: ollama/ollama:latest
+    volumes:
+      - ollama_data:/root/.ollama
+    ports:
+      - "11434:11434"
+
+  api:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile
+    command: uvicorn app.main:app --host 0.0.0.0 --port 8000
+    environment:
+      - OLLAMA_HOST=http://ollama:11434
+      - CHROMA_PERSIST_DIR=/app/vectordb/chroma
+      - MODELE_VLM=llava-phi3
+    volumes:
+      - ../data:/app/data
+      - chroma_data:/app/vectordb/chroma
+    ports:
+      - "8000:8000"
+    depends_on:
+      - ollama
+
+  interface:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile
+    command: streamlit run interface/streamlit_app.py --server.address 0.0.0.0 --server.port 8501
+    environment:
+      - OLLAMA_HOST=http://ollama:11434
+      - CHROMA_PERSIST_DIR=/app/vectordb/chroma
+      - MODELE_VLM=llava-phi3
+    volumes:
+      - ../data:/app/data
+      - chroma_data:/app/vectordb/chroma
+    ports:
+      - "8501:8501"
+    depends_on:
+      - ollama
+
+volumes:
+  ollama_data:
+  chroma_data:
