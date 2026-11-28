@@ -80,6 +80,41 @@ class BaseVectorielle:
                 return {"contenu": res["documents"][0], "metadonnees": res["metadatas"][0]}
         return None
 
+    def lister_documents(self) -> list[dict]:
+        """Agrège les chunks par document (nom, nb texte, nb image)."""
+        agg: dict[str, dict] = {}
+        for collection, typ in ((self.texte, "texte"), (self.image, "image")):
+            try:
+                res = collection.get(include=["metadatas"])
+            except Exception:
+                continue
+            for md in res.get("metadatas") or []:
+                nom = (md or {}).get("document", "?")
+                e = agg.setdefault(nom, {"document": nom, "texte": 0, "image": 0})
+                e[typ] += 1
+        return sorted(agg.values(), key=lambda x: x["document"])
+
+    def supprimer_document(self, document: str) -> dict:
+        """Retire tous les chunks d'un document des deux collections."""
+        avant = self.compter()
+        self.texte.delete(where={"document": document})
+        self.image.delete(where={"document": document})
+        apres = self.compter()
+        supprimes = (avant["texte"] - apres["texte"]) + (avant["image"] - apres["image"])
+        return {"document": document, "chunks_supprimes": supprimes}
+
+    def reinitialiser(self) -> dict:
+        """Vide entièrement la base (supprime puis recrée les deux collections)."""
+        self._client.delete_collection(COLLECTION_TEXTE)
+        self._client.delete_collection(COLLECTION_IMAGE)
+        self.texte = self._client.get_or_create_collection(
+            COLLECTION_TEXTE, metadata={"hnsw:space": "cosine"}
+        )
+        self.image = self._client.get_or_create_collection(
+            COLLECTION_IMAGE, metadata={"hnsw:space": "cosine"}
+        )
+        return {"statut": "réinitialisé", "index": self.compter()}
+
 
 def _resultat_vide() -> dict:
     return {"ids": [[]], "documents": [[]], "metadatas": [[]], "distances": [[]]}

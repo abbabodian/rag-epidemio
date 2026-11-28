@@ -11,17 +11,15 @@ et indexer de nouveaux rapports PDF. La logique métier reste dans
 from __future__ import annotations
 
 import html
+import sys
 import tempfile
 from pathlib import Path
 
+# Rend le dossier racine du projet importable, que l'app soit lancée via Docker
+# (WORKDIR = racine) ou directement par `streamlit run interface/streamlit_app.py`.
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
 import streamlit as st
-
-# Rend les modules du projet (models, rag, vectordb) importables lorsque l'app
-# est lancée via `streamlit run interface/streamlit_app.py` : sans cela, seul le
-# dossier du script est sur le chemin Python, pas la racine du projet.
-import sys
-
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from models.vlm import ErreurModeleVLM
 from rag.pipeline import ingerer_document, interroger
@@ -262,7 +260,9 @@ with st.sidebar:
 # Volets
 # --------------------------------------------------------------------------- #
 
-onglet_question, onglet_admin = st.tabs(["Interroger le corpus", "Indexer un rapport"])
+onglet_question, onglet_index, onglet_admin = st.tabs(
+    ["Interroger le corpus", "Indexer un rapport", "Administration"]
+)
 
 # -- Volet 1 : interrogation ------------------------------------------------- #
 
@@ -287,7 +287,7 @@ with onglet_question:
     with st.expander("Réglages de la recherche"):
         col_k1, col_k2 = st.columns(2)
         k_texte = col_k1.slider("Passages texte / tableau", 1, 8, 4)
-        k_image = col_k2.slider("Images", 0, 5, 0)
+        k_image = col_k2.slider("Images", 0, 5, 2)
 
     lancer = st.button("🔎  Interroger", type="primary", disabled=not (base_ok and question.strip()))
 
@@ -329,7 +329,7 @@ with onglet_question:
 
 # -- Volet 2 : indexation ---------------------------------------------------- #
 
-with onglet_admin:
+with onglet_index:
     st.markdown("##### Ajouter un rapport au corpus")
     st.caption(
         "L'extraction (texte, tableaux, images), le découpage, les embeddings et "
@@ -357,22 +357,71 @@ with onglet_admin:
             )
         st.rerun()
 
-    if docs:
-        st.markdown('<div class="lab">Documents indexés</div>', unsafe_allow_html=True)
-        for nom, info in sorted(docs.items()):
-            with st.container(border=True):
-                st.markdown(
-                    f'<b style="color:var(--ink);font-family:Space Grotesk">{html.escape(nom)}</b>'
-                    f'<div class="meta" style="margin-top:4px">{info["texte"]} passages texte · '
-                    f'{info["image"]} images · {len(info["pages"])} pages</div>',
-                    unsafe_allow_html=True,
-                )
-
     locaux = sorted(Path("data/brut").glob("*.pdf")) if Path("data/brut").is_dir() else []
     if locaux:
         st.markdown('<div class="lab">Disponibles dans data/brut/</div>', unsafe_allow_html=True)
         for pdf in locaux:
             st.markdown(f'<div class="kv">{html.escape(pdf.name)}<b>PDF</b></div>', unsafe_allow_html=True)
+
+with onglet_admin:
+    st.markdown("##### Administration du corpus")
+    st.caption(
+        "Gestion de la base vectorielle : état du système, suppression ciblée "
+        "d'un document et réinitialisation complète."
+    )
+
+    e1, e2, e3, e4 = st.columns(4)
+    e1.metric("Documents", len(docs))
+    e2.metric("Passages texte", compte["texte"])
+    e3.metric("Images", compte["image"])
+    e4.metric("État", "OK" if base_ok else "HS")
+    st.caption(
+        "Pipeline : MiniLM (texte) · CLIP (image) · ChromaDB (cosinus) · "
+        "LLaVA-phi3 via Ollama. Les suppressions sont définitives."
+    )
+
+    st.markdown('<div class="lab">Documents indexés</div>', unsafe_allow_html=True)
+    if not docs:
+        st.info("Aucun document indexé pour le moment.")
+    else:
+        for nom, info in sorted(docs.items()):
+            with st.container(border=True):
+                col_info, col_act = st.columns([5, 1])
+                col_info.markdown(
+                    f'<b style="color:var(--ink);font-family:Space Grotesk">{html.escape(nom)}</b>'
+                    f'<div class="meta" style="margin-top:4px">{info["texte"]} passages texte · '
+                    f'{info["image"]} images · {len(info["pages"])} pages</div>',
+                    unsafe_allow_html=True,
+                )
+                if col_act.button("🗑  Supprimer", key=f"suppr_{nom}", disabled=not base_ok):
+                    with st.spinner(f"Suppression de « {nom} »…"):
+                        res = base.supprimer_document(nom)
+                    st.success(
+                        f"« {nom} » supprimé — {res['chunks_supprimes']} passages retirés."
+                    )
+                    st.rerun()
+
+    st.markdown('<div class="lab">Zone sensible</div>', unsafe_allow_html=True)
+    with st.container(border=True):
+        st.markdown(
+            '<b style="color:var(--ink)">Réinitialiser le corpus</b>'
+            '<div class="meta" style="margin-top:4px">Vide entièrement la base '
+            "(tous les documents, passages texte et images). Irréversible.</div>",
+            unsafe_allow_html=True,
+        )
+        confirmer = st.checkbox(
+            "Je confirme vouloir vider entièrement le corpus",
+            key="confirm_reset",
+        )
+        if st.button(
+            "♻️  Réinitialiser",
+            type="secondary",
+            disabled=not (base_ok and confirmer),
+        ):
+            with st.spinner("Réinitialisation de la base…"):
+                base.reinitialiser()
+            st.success("Corpus réinitialisé : la base est vide.")
+            st.rerun()
 
 st.markdown(
     '<div class="foot">Réalisé pour le mémoire de Licence en Data Science, IA et Big Data, '

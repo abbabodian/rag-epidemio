@@ -6,6 +6,9 @@ Endpoints :
   POST /query           poser une question en langage naturel
   GET  /sources/{id}    récupérer la source (texte ou image) d'un chunk
   GET  /health          état du service
+  GET  /documents       lister les documents indexés (admin)
+  DELETE /documents     supprimer un document (admin)
+  POST /admin/reinitialiser  vider le corpus (admin)
 """
 
 from __future__ import annotations
@@ -91,3 +94,21 @@ def get_source(chunk_id: str):
             return FileResponse(chemin)
 
     return resultat
+
+
+@app.get("/documents")
+def documents() -> dict:
+    """Liste les documents indexés (administration)."""
+    return {"documents": _base.lister_documents()}
+
+
+@app.delete("/documents")
+def supprimer_document(document: str) -> dict:
+    """Supprime un document du corpus (administration)."""
+    return _base.supprimer_document(document)
+
+
+@app.post("/admin/reinitialiser")
+def reinitialiser() -> dict:
+    """Vide entièrement le corpus (administration)."""
+    return _base.reinitialiser()
