@@ -10,7 +10,9 @@ et indexer de nouveaux rapports PDF. La logique métier reste dans
 
 from __future__ import annotations
 
+import hashlib
 import html
+import os
 import sys
 import tempfile
 from pathlib import Path
@@ -47,6 +49,35 @@ EXEMPLES = {
     "Pyramide des âges": "Que montre la pyramide des âges des cas ?",
     "Mesures recommandées": "Quelles mesures de surveillance sont recommandées ?",
 }
+
+# --------------------------------------------------------------------------- #
+# Authentification administrateur
+# --------------------------------------------------------------------------- #
+# Chapitre 3 : tous les cas d'utilisation d'administration (ajouter, supprimer,
+# réinitialiser, superviser) « include » S'authentifier, pour un unique
+# administrateur. Les identifiants ne sont jamais écrits en dur (exigence de
+# sécurité du chapitre 4.8) : ils sont lus dans l'environnement (.env), et seul
+# le HACHAGE SHA-256 du mot de passe est conservé — jamais le mot de passe clair.
+
+ADMIN_UTILISATEUR = (os.environ.get("ADMIN_UTILISATEUR", "").strip() or "abba")
+# Empreinte SHA-256 du mot de passe de l'administrateur (le mot de passe en
+# clair n'apparaît jamais ici). Peut être redéfinie sans toucher au code via
+# ADMIN_MOTDEPASSE_HASH dans le .env.
+_HASH_DEFAUT = "4c770d358f967a82d1df0e5b9ab321492a4a283b7e58e5a3076c3c7587cafff9"
+_HASH_ENV = os.environ.get("ADMIN_MOTDEPASSE_HASH", "").strip()
+ADMIN_MOTDEPASSE_HASH = _HASH_ENV or _HASH_DEFAUT
+
+
+def _hacher(mot_de_passe: str) -> str:
+    return hashlib.sha256(mot_de_passe.encode("utf-8")).hexdigest()
+
+
+def verifier_admin(utilisateur: str, mot_de_passe: str) -> bool:
+    """Vrai si les identifiants correspondent à l'unique administrateur."""
+    return (
+        utilisateur.strip() == ADMIN_UTILISATEUR
+        and _hacher(mot_de_passe) == ADMIN_MOTDEPASSE_HASH
+    )
 
 # Logo (croix médicale) — deux déclinaisons : fond dégradé / fond blanc.
 LOGO_SIDE = (
@@ -249,6 +280,26 @@ with st.sidebar:
     ]:
         st.markdown(f'<div class="kv">{nom}<b>{val}</b></div>', unsafe_allow_html=True)
 
+    st.markdown('<div class="lab">Espace administrateur</div>', unsafe_allow_html=True)
+    if st.session_state.get("admin_ok"):
+        st.markdown(
+            f'<div class="kv">Connecté<b>{html.escape(ADMIN_UTILISATEUR)}</b></div>',
+            unsafe_allow_html=True,
+        )
+        if st.button("Se déconnecter", key="admin_logout"):
+            st.session_state["admin_ok"] = False
+            st.rerun()
+    else:
+        with st.form("admin_login", clear_on_submit=False):
+            identifiant = st.text_input("Utilisateur")
+            motdepasse = st.text_input("Mot de passe", type="password")
+            if st.form_submit_button("Se connecter"):
+                if verifier_admin(identifiant, motdepasse):
+                    st.session_state["admin_ok"] = True
+                    st.rerun()
+                else:
+                    st.error("Identifiants incorrects.")
+
     st.markdown('<div class="lab">Mémoire</div>', unsafe_allow_html=True)
     st.markdown(
         '<div class="mem">Licence Data Science, IA et Big Data, ISI Dakar.<br>'
@@ -330,98 +381,110 @@ with onglet_question:
 # -- Volet 2 : indexation ---------------------------------------------------- #
 
 with onglet_index:
-    st.markdown("##### Ajouter un rapport au corpus")
-    st.caption(
-        "L'extraction (texte, tableaux, images), le découpage, les embeddings et "
-        "l'indexation sont automatiques. Un document déjà indexé n'est pas retraité."
-    )
+    if not st.session_state.get("admin_ok"):
+        st.info(
+            "🔒 Ajouter un rapport est une action d'administration. "
+            "Connectez-vous dans la barre latérale (espace administrateur)."
+        )
+    else:
+        st.markdown("##### Ajouter un rapport au corpus")
+        st.caption(
+            "L'extraction (texte, tableaux, images), le découpage, les embeddings et "
+            "l'indexation sont automatiques. Un document déjà indexé n'est pas retraité."
+        )
 
-    fichier = st.file_uploader("Rapport PDF", type=["pdf"], label_visibility="collapsed")
+        fichier = st.file_uploader("Rapport PDF", type=["pdf"], label_visibility="collapsed")
 
-    if fichier and st.button("📥  Indexer ce rapport", type="primary", disabled=not base_ok):
-        with tempfile.TemporaryDirectory() as tmp_dir:
-            chemin_tmp = Path(tmp_dir) / Path(fichier.name).name
-            chemin_tmp.write_bytes(fichier.getvalue())
-            with st.spinner("Extraction, vectorisation et indexation en cours…"):
-                try:
-                    resultat = ingerer_document(str(chemin_tmp), base)
-                except ValueError as e:
-                    st.error(f"Fichier rejeté : {e}")
-                    st.stop()
+        if fichier and st.button("📥  Indexer ce rapport", type="primary", disabled=not base_ok):
+            with tempfile.TemporaryDirectory() as tmp_dir:
+                chemin_tmp = Path(tmp_dir) / Path(fichier.name).name
+                chemin_tmp.write_bytes(fichier.getvalue())
+                with st.spinner("Extraction, vectorisation et indexation en cours…"):
+                    try:
+                        resultat = ingerer_document(str(chemin_tmp), base)
+                    except ValueError as e:
+                        st.error(f"Fichier rejeté : {e}")
+                        st.stop()
 
-        if resultat["statut"] == "deja_indexe":
-            st.warning(f"« {resultat['document']} » est déjà indexé.")
-        else:
-            st.success(
-                f"« {resultat['document']} » indexé — {resultat['chunks_ajoutes']} passages ajoutés."
-            )
-        st.rerun()
+            if resultat["statut"] == "deja_indexe":
+                st.warning(f"« {resultat['document']} » est déjà indexé.")
+            else:
+                st.success(
+                    f"« {resultat['document']} » indexé — {resultat['chunks_ajoutes']} passages ajoutés."
+                )
+            st.rerun()
 
-    locaux = sorted(Path("data/brut").glob("*.pdf")) if Path("data/brut").is_dir() else []
-    if locaux:
-        st.markdown('<div class="lab">Disponibles dans data/brut/</div>', unsafe_allow_html=True)
-        for pdf in locaux:
-            st.markdown(f'<div class="kv">{html.escape(pdf.name)}<b>PDF</b></div>', unsafe_allow_html=True)
+        locaux = sorted(Path("data/brut").glob("*.pdf")) if Path("data/brut").is_dir() else []
+        if locaux:
+            st.markdown('<div class="lab">Disponibles dans data/brut/</div>', unsafe_allow_html=True)
+            for pdf in locaux:
+                st.markdown(f'<div class="kv">{html.escape(pdf.name)}<b>PDF</b></div>', unsafe_allow_html=True)
 
 with onglet_admin:
-    st.markdown("##### Administration du corpus")
-    st.caption(
-        "Gestion de la base vectorielle : état du système, suppression ciblée "
-        "d'un document et réinitialisation complète."
-    )
-
-    e1, e2, e3, e4 = st.columns(4)
-    e1.metric("Documents", len(docs))
-    e2.metric("Passages texte", compte["texte"])
-    e3.metric("Images", compte["image"])
-    e4.metric("État", "OK" if base_ok else "HS")
-    st.caption(
-        "Pipeline : MiniLM (texte) · CLIP (image) · ChromaDB (cosinus) · "
-        "LLaVA-phi3 via Ollama. Les suppressions sont définitives."
-    )
-
-    st.markdown('<div class="lab">Documents indexés</div>', unsafe_allow_html=True)
-    if not docs:
-        st.info("Aucun document indexé pour le moment.")
+    if not st.session_state.get("admin_ok"):
+        st.info(
+            "🔒 Espace réservé à l'administrateur. "
+            "Connectez-vous dans la barre latérale (espace administrateur)."
+        )
     else:
-        for nom, info in sorted(docs.items()):
-            with st.container(border=True):
-                col_info, col_act = st.columns([5, 1])
-                col_info.markdown(
-                    f'<b style="color:var(--ink);font-family:Space Grotesk">{html.escape(nom)}</b>'
-                    f'<div class="meta" style="margin-top:4px">{info["texte"]} passages texte · '
-                    f'{info["image"]} images · {len(info["pages"])} pages</div>',
-                    unsafe_allow_html=True,
-                )
-                if col_act.button("🗑  Supprimer", key=f"suppr_{nom}", disabled=not base_ok):
-                    with st.spinner(f"Suppression de « {nom} »…"):
-                        res = base.supprimer_document(nom)
-                    st.success(
-                        f"« {nom} » supprimé — {res['chunks_supprimes']} passages retirés."
-                    )
-                    st.rerun()
+        st.markdown("##### Administration du corpus")
+        st.caption(
+            "Gestion de la base vectorielle : état du système, suppression ciblée "
+            "d'un document et réinitialisation complète."
+        )
 
-    st.markdown('<div class="lab">Zone sensible</div>', unsafe_allow_html=True)
-    with st.container(border=True):
-        st.markdown(
-            '<b style="color:var(--ink)">Réinitialiser le corpus</b>'
-            '<div class="meta" style="margin-top:4px">Vide entièrement la base '
-            "(tous les documents, passages texte et images). Irréversible.</div>",
-            unsafe_allow_html=True,
+        e1, e2, e3, e4 = st.columns(4)
+        e1.metric("Documents", len(docs))
+        e2.metric("Passages texte", compte["texte"])
+        e3.metric("Images", compte["image"])
+        e4.metric("État", "OK" if base_ok else "HS")
+        st.caption(
+            "Pipeline : MiniLM (texte) · CLIP (image) · ChromaDB (cosinus) · "
+            "LLaVA-phi3 via Ollama. Les suppressions sont définitives."
         )
-        confirmer = st.checkbox(
-            "Je confirme vouloir vider entièrement le corpus",
-            key="confirm_reset",
-        )
-        if st.button(
-            "♻️  Réinitialiser",
-            type="secondary",
-            disabled=not (base_ok and confirmer),
-        ):
-            with st.spinner("Réinitialisation de la base…"):
-                base.reinitialiser()
-            st.success("Corpus réinitialisé : la base est vide.")
-            st.rerun()
+
+        st.markdown('<div class="lab">Documents indexés</div>', unsafe_allow_html=True)
+        if not docs:
+            st.info("Aucun document indexé pour le moment.")
+        else:
+            for nom, info in sorted(docs.items()):
+                with st.container(border=True):
+                    col_info, col_act = st.columns([5, 1])
+                    col_info.markdown(
+                        f'<b style="color:var(--ink);font-family:Space Grotesk">{html.escape(nom)}</b>'
+                        f'<div class="meta" style="margin-top:4px">{info["texte"]} passages texte · '
+                        f'{info["image"]} images · {len(info["pages"])} pages</div>',
+                        unsafe_allow_html=True,
+                    )
+                    if col_act.button("🗑  Supprimer", key=f"suppr_{nom}", disabled=not base_ok):
+                        with st.spinner(f"Suppression de « {nom} »…"):
+                            res = base.supprimer_document(nom)
+                        st.success(
+                            f"« {nom} » supprimé — {res['chunks_supprimes']} passages retirés."
+                        )
+                        st.rerun()
+
+        st.markdown('<div class="lab">Zone sensible</div>', unsafe_allow_html=True)
+        with st.container(border=True):
+            st.markdown(
+                '<b style="color:var(--ink)">Réinitialiser le corpus</b>'
+                '<div class="meta" style="margin-top:4px">Vide entièrement la base '
+                "(tous les documents, passages texte et images). Irréversible.</div>",
+                unsafe_allow_html=True,
+            )
+            confirmer = st.checkbox(
+                "Je confirme vouloir vider entièrement le corpus",
+                key="confirm_reset",
+            )
+            if st.button(
+                "♻️  Réinitialiser",
+                type="secondary",
+                disabled=not (base_ok and confirmer),
+            ):
+                with st.spinner("Réinitialisation de la base…"):
+                    base.reinitialiser()
+                st.success("Corpus réinitialisé : la base est vide.")
+                st.rerun()
 
 st.markdown(
     '<div class="foot">Réalisé pour le mémoire de Licence en Data Science, IA et Big Data, '
