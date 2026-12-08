@@ -41,10 +41,15 @@ from __future__ import annotations
 
 import base64
 import os
+from pathlib import Path
 
 import requests
 
 from rag.retrieval import Passage
+
+# Racine du projet : sert à résoudre les chemins d'images relatifs, quelle que
+# soit la machine (poste de développement ou conteneur Docker /app).
+RACINE = Path(__file__).resolve().parents[1]
 
 VLM_BACKEND = os.environ.get("VLM_BACKEND", "ollama").strip().lower()
 
@@ -82,9 +87,37 @@ class ErreurModeleVLM(RuntimeError):
     """Levée si le backend configuré est injoignable ou mal configuré."""
 
 
-def _image_base64(chemin: str) -> str:
-    with open(chemin, "rb") as f:
-        return base64.b64encode(f.read()).decode("utf-8")
+def _resoudre_image(chemin: str) -> str | None:
+    """Résout le chemin d'une image récupérée.
+
+    Un index construit sous Windows stocke des chemins avec des antislashs
+    (``data\\traites\\...``) qui n'existent pas sous Linux : on convertit donc
+    les séparateurs, puis on cherche le fichier tel quel et, à défaut,
+    relativement à la racine du projet (utile dans le conteneur Docker, où le
+    projet est monté sous /app). Renvoie ``None`` si l'image reste introuvable,
+    afin qu'une image manquante n'interrompe pas toute la réponse.
+    """
+    normalise = chemin.replace("\\", "/")
+    for candidat in (Path(normalise), RACINE / normalise):
+        if candidat.is_file():
+            return str(candidat)
+    return None
+
+
+def _images_base64(passages: list[Passage]) -> list[str]:
+    """Encode en base64 les images du contexte, en ignorant (avec un simple
+    avertissement) celles qui sont introuvables sur cette machine."""
+    images: list[str] = []
+    for p in passages:
+        if p.type != "image":
+            continue
+        chemin = _resoudre_image(p.contenu)
+        if chemin is None:
+            print(f"[VLM] image introuvable, ignorée : {p.contenu}")
+            continue
+        with open(chemin, "rb") as f:
+            images.append(base64.b64encode(f.read()).decode("utf-8"))
+    return images
 
 
 def _construire_prompt(question: str, passages: list[Passage]) -> str:
@@ -124,7 +157,7 @@ def _detail_erreur_ollama(reponse: requests.Response) -> str:
 def _generer_ollama(question: str, passages: list[Passage]) -> str:
     """LLaVA via l'API Ollama, en local (backend par défaut, cf. ch. 3.3)."""
     prompt = f"{PROMPT_SYSTEME}\n\n{_construire_prompt(question, passages)}"
-    images_b64 = [_image_base64(p.contenu) for p in passages if p.type == "image"]
+    images_b64 = _images_base64(passages)
 
     try:
         reponse = requests.post(
@@ -134,7 +167,6 @@ def _generer_ollama(question: str, passages: list[Passage]) -> str:
                 "prompt": prompt,
                 "images": images_b64,
                 "stream": False,
-                "keep_alive": "30m",
             },
             timeout=DELAI_MAX_S,
         )
@@ -187,11 +219,18 @@ def _generer_openrouter(question: str, passages: list[Passage]) -> str:
 
     contenu = [{"type": "text", "text": _construire_prompt(question, passages)}]
     for p in passages:
-        if p.type == "image":
-            contenu.append({
-                "type": "image_url",
-                "image_url": {"url": f"data:image/png;base64,{_image_base64(p.contenu)}"},
-            })
+        if p.type != "image":
+            continue
+        chemin = _resoudre_image(p.contenu)
+        if chemin is None:
+            print(f"[VLM] image introuvable, ignorée : {p.contenu}")
+            continue
+        with open(chemin, "rb") as f:
+            b64 = base64.b64encode(f.read()).decode("utf-8")
+        contenu.append({
+            "type": "image_url",
+            "image_url": {"url": f"data:image/png;base64,{b64}"},
+        })
 
     try:
         reponse = requests.post(
