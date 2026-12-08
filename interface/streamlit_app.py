@@ -373,8 +373,27 @@ with onglet_question:
                         f'page {src["page"]}</span></div>',
                         unsafe_allow_html=True,
                     )
-                    if src["type"] == "image" and Path(str(src["extrait"])).is_file():
-                        st.image(src["extrait"], use_container_width=True)
+                    if src["type"] == "image":
+                        # L'« extrait » d'une image est un chemin de fichier : on
+                        # normalise les séparateurs (un index créé sous Windows
+                        # stocke des antislashs) et on cherche le fichier, tel
+                        # quel puis relativement à la racine du projet. S'il est
+                        # présent on affiche l'image ; sinon on met une mention
+                        # lisible plutôt que le chemin technique.
+                        chemin = str(src["extrait"]).replace("\\", "/")
+                        racine = Path(__file__).resolve().parents[1]
+                        cible = next(
+                            (c for c in (Path(chemin), racine / chemin) if c.is_file()),
+                            None,
+                        )
+                        if cible is not None:
+                            st.image(str(cible), use_container_width=True)
+                        else:
+                            st.markdown(
+                                f'<span class="meta">Élément visuel extrait du '
+                                f'rapport (page {src["page"]}).</span>',
+                                unsafe_allow_html=True,
+                            )
                     else:
                         st.markdown(src["extrait"])
 
